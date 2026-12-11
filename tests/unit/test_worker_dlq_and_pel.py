@@ -4,7 +4,7 @@ Unit tests for Redis Stream Worker DLQ quarantine and PEL recovery.
 
 from unittest.mock import AsyncMock, MagicMock
 import pytest
-from apps.worker.src.cortex_worker.main import (
+from Cortex.apps.worker.src.cortex_worker.main import (
     DLQ_STREAM,
     MAX_DELIVERY_ATTEMPTS,
     STREAM_NAME,

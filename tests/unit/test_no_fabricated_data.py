@@ -13,7 +13,7 @@ import asyncio
 
 from cortex_api.db_models import AuditRecordModel, EventModel
 
-from tests.conftest import auth_headers, event_payload
+from Cortex.tests.conftest import auth_headers, event_payload
 
 
 def test_audit_logs_are_empty_when_nothing_was_recorded(api_client):
@@ -53,7 +53,7 @@ def test_audit_logs_reflect_persisted_records(api_client, session_factory):
 
 def test_audit_logs_reject_cross_tenant_reads(api_client):
     """A viewer cannot read another tenant's audit trail by changing a query parameter."""
-    from tests.conftest import auth_headers as mint
+    from Cortex.tests.conftest import auth_headers as mint
 
     response = api_client.get("/v1/audit/actions?tenant_id=tenant_victim", headers=mint(role="cortex_operator"))
     assert response.status_code == 403

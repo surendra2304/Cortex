@@ -29,7 +29,7 @@ from cortex_upgrade.cache import TTLCache
 from cortex_upgrade.memora_cloud_fallback import MemoraClient
 from cortex_upgrade.paths import workspace_root
 from cortex_upgrade.persistence import DurableStore
-from tests.conftest import FakeRedis, friday_headers
+from Cortex.tests.conftest import FakeRedis, friday_headers
 
 ROOT_DIR = workspace_root()
 
@@ -60,20 +60,28 @@ async def test_f1_memora_arequest_happy_path(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_f1_self_healing_probe_async_dns(monkeypatch):
-    """F1.2: probe_ai_universe executes non-blocking DNS resolution."""
+async def test_f1_self_healing_probe_async_http(monkeypatch):
+    """F1.2: probe_ai_universe executes a non-blocking HTTP readiness check."""
     from cortex_api.self_healing import probe_ai_universe
 
     monkeypatch.setenv("AI_UNIVERSE_BASE_URL", "http://ai-universe.local:8000")
 
-    with patch("asyncio.get_running_loop") as mock_get_loop:
-        mock_loop = MagicMock()
-        mock_loop.getaddrinfo = AsyncMock(return_value=[(None, None, None, None, ("127.0.0.1", 8000))])
-        mock_get_loop.return_value = mock_loop
+    mock_resp = httpx.Response(200, json={"status": "ready", "service": "inference"})
+    with patch("httpx.AsyncClient") as mock_client_cls:
+        mock_client = AsyncMock()
+        mock_client.__aenter__.return_value = mock_client
+        mock_client.get.return_value = mock_resp
+        mock_client_cls.return_value = mock_client
 
         result = await probe_ai_universe()
-        assert result is True
-        mock_loop.getaddrinfo.assert_awaited_once()
+        # TASK-COR-014: the probe is tri-state now; a configured gateway
+        # answering healthy is HEALTHY (previously the bool True).
+        # TASK-CTX-002: the probe checks GET {base}/health, not DNS.
+        # TASK-CTX-003 (G1): the probe checks GET {base}/ready — readiness, not liveness.
+        from cortex_core.resilience import ProbeResult
+
+        assert result is ProbeResult.HEALTHY
+        mock_client.get.assert_awaited_once_with("http://ai-universe.local:8000/ready")
 
 
 def test_f1_memora_record_interaction_payload_structure(monkeypatch):
@@ -228,7 +236,13 @@ async def test_f3_circuit_breaker_trips_to_open_after_threshold():
 @pytest.mark.asyncio
 async def test_f3_peer_transport_exponential_backoff(monkeypatch):
     """F3.4: PeerTransport applies exponential backoff on retries."""
-    transport = PeerTransport(name="sentinel_f3_4", base_url="http://sentinel.local")
+    # Distinct peer name from the unit file's F3.4: both tier-1 files
+    # run in one pytest process and share peer_transport._CIRCUITS, so
+    # the unit file's F3.4 (3 ConnectErrors) leaves circuit
+    # peer_sentinel_f3_4 OPEN and this test would fast-fail before any
+    # retry/sleep (delays == []). A separate name gives this test its
+    # own fresh circuit, so it honestly exercises the backoff path.
+    transport = PeerTransport(name="sentinel_f3_4_e2e", base_url="http://sentinel.local")
     client = get_shared_client()
 
     delays = []
@@ -244,6 +258,37 @@ async def test_f3_peer_transport_exponential_backoff(monkeypatch):
         assert res.ok is False
         assert len(delays) == 2
         # Verify backoff grows exponentially (0.2 * 2^0 + jitter, 0.2 * 2^1 + jitter)
+        assert delays[1] > delays[0]
+
+
+@pytest.mark.asyncio
+async def test_f3_peer_transport_backoff_after_prior_open_circuit(monkeypatch):
+    """F3.4b (REL-084): backoff still runs when a prior test left the peer circuit OPEN.
+
+    Regression for the REL-080 run-4 failure: the unit file's F3.4 trips
+    circuit ``peer_sentinel_f3_4`` OPEN (3 ConnectErrors), and this file
+    runs in the SAME pytest process afterwards. This test deliberately
+    reuses the unit file's peer name ``sentinel_f3_4`` — without the
+    conftest reset it fast-fails at ``circuit.before()`` with zero retry
+    delays (``assert 0 == 2``) whenever the inter-file gap is under the
+    15 s recovery timeout; with the reset it gets a fresh circuit and
+    exercises the backoff path deterministically.
+    """
+    transport = PeerTransport(name="sentinel_f3_4", base_url="http://sentinel.local")
+    client = get_shared_client()
+
+    delays = []
+
+    async def mock_sleep(duration):
+        delays.append(duration)
+
+    monkeypatch.setattr(asyncio, "sleep", mock_sleep)
+
+    with patch.object(client, "request", new_callable=AsyncMock) as mock_req:
+        mock_req.side_effect = httpx.ConnectError("Connection refused")
+        res = await transport.request("GET", "/v1/metrics", retries=2)
+        assert res.ok is False
+        assert len(delays) == 2
         assert delays[1] > delays[0]
 
 
@@ -426,6 +471,8 @@ def test_f6_status_probe_contract(client):
     assert data["status"] == "operational"
     assert data["service"] == "cortex"
     assert data["version"] == "2.1.0"
+    # TASK-OBS-003: /status measures uptime only and must say so.
+    assert data["evidence_class"] == "process_liveness"
     assert "uptime_seconds" in data
     assert data["uptime_seconds"] >= 0
 
@@ -581,7 +628,7 @@ def test_f9_http_404_envelope_format(client):
 
 def test_f9_http_403_forbidden_envelope_format(client, monkeypatch):
     """F9.4: 403 Forbidden returns standard envelope with error code."""
-    from tests.conftest import auth_headers
+    from Cortex.tests.conftest import auth_headers
 
     headers = auth_headers(role="cortex_viewer", tenant_id="tenant_a")
     # Provisioning requires CORTEX_ADMIN role
@@ -771,7 +818,7 @@ def test_f13_db_password_redaction():
 
 def test_f13_list_api_keys_never_returns_plaintext(api_client):
     """F13.5: GET /v1/api-keys lists keys with prefix only, never plaintext or full hash."""
-    from tests.conftest import auth_headers
+    from Cortex.tests.conftest import auth_headers
 
     headers = auth_headers(role="cortex_admin", tenant_id="tenant_test")
     res = api_client.get("/v1/api-keys", headers=headers)

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from cortex_api.db_models import EventModel
 from sqlalchemy import select
 
-from tests.conftest import TEST_JWT_SECRET, event_payload
+from Cortex.tests.conftest import TEST_JWT_SECRET, event_payload
 
 
 def test_ingestion_requires_a_public_key(api_client):

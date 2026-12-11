@@ -292,7 +292,12 @@ class RiskAssessmentFramework:
 
     def get_report(self) -> dict:
         """Get risk assessment framework report."""
-        latest = self._reports[-1] if self._reports else RiskReport()
+        # P11-14: on a fresh service no report has been generated yet, so
+        # _reports is empty. RiskReport() with no arguments raises
+        # TypeError (report_id is required), which surfaced as HTTP 500 on
+        # GET /api/v1/cortex/risk/report. Generate on demand instead so the
+        # first call returns a real, truthful report.
+        latest = self._reports[-1] if self._reports else self.generate_report()
 
         return {
             "total_risks": len(self._risks),

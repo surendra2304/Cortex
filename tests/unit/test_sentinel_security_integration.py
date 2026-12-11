@@ -24,7 +24,7 @@ from cortex_integrations import SentinelEventListener, SentinelFinding, Sentinel
 from cortex_intelligence import AssetExposureMonitor
 from cortex_workflow_engine import SecurityIncidentWorkflow
 
-from tests.conftest import auth_headers, friday_headers
+from Cortex.tests.conftest import auth_headers, friday_headers
 
 
 def test_asset_exposure_monitor():

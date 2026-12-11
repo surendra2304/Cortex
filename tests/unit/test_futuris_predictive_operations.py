@@ -24,7 +24,7 @@ from cortex_integrations import FuturisClient
 from cortex_intelligence import PredictionInformedPersonalization
 from cortex_workflow_engine import CapacityPlanningWorkflow
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 
 @pytest.mark.asyncio

@@ -26,7 +26,7 @@ from cortex_api.api_keys import authenticate_public_key
 from cortex_api.db_models import TenantModel
 from cortex_api.main import app
 
-from tests.conftest import auth_headers, event_payload
+from Cortex.tests.conftest import auth_headers, event_payload
 
 
 def test_tenant_onboarding_and_credentials_generation(api_client, session_factory):

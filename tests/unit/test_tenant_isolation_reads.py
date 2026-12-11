@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.abspath("apps/api/src"))
 
 from cortex_api.db_models import LeadModel, ProfileModel, VisitorModel
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 OWN_TENANT = "tenant_test"
 OTHER_TENANT = "tenant_other"
@@ -62,6 +62,84 @@ def test_cross_tenant_lead_read_is_404(api_client, session_factory):
     res = api_client.get(f"/v1/leads/{LEAD_ID}", headers=other)
     assert res.status_code == 404
     assert "victim@example.com" not in res.text
+
+
+def test_cross_tenant_lead_follow_up_is_404(api_client, session_factory):
+    """A known lead id must not expose another tenant's score or recommendation."""
+    from cortex_api.enhanced_crm import LeadScore, enhanced_crm
+
+    _seed_with(session_factory)
+    score = LeadScore(
+        lead_id=LEAD_ID,
+        tenant_id=OWN_TENANT,
+        total_score=86.0,
+        grade="A",
+        behavior_score=30.0,
+        firmographic_score=25.0,
+        engagement_score=18.0,
+        source_score=8.0,
+        factors={},
+        predicted_value=8600.0,
+        churn_risk=0.1,
+        segment="Enterprise Hot Lead",
+    )
+    previous = enhanced_crm._lead_scores.get(LEAD_ID)
+    enhanced_crm._lead_scores[LEAD_ID] = score
+    try:
+        own = api_client.get(
+            f"/api/v1/leads/{LEAD_ID}/follow-up", headers=auth_headers(tenant_id=OWN_TENANT)
+        )
+        assert own.status_code == 200
+        assert own.json()["action"] == "schedule_demo"
+
+        other = api_client.get(
+            f"/api/v1/leads/{LEAD_ID}/follow-up", headers=auth_headers(tenant_id=OTHER_TENANT)
+        )
+        assert other.status_code == 404
+        assert "schedule_demo" not in other.text
+    finally:
+        if previous is None:
+            enhanced_crm._lead_scores.pop(LEAD_ID, None)
+        else:
+            enhanced_crm._lead_scores[LEAD_ID] = previous
+
+
+def test_cross_tenant_lead_clv_is_404(api_client):
+    """CLV must not disclose a score-derived forecast across tenants."""
+    from cortex_api.enhanced_crm import LeadScore, enhanced_crm
+
+    score = LeadScore(
+        lead_id=LEAD_ID,
+        tenant_id=OWN_TENANT,
+        total_score=86.0,
+        grade="A",
+        behavior_score=30.0,
+        firmographic_score=25.0,
+        engagement_score=18.0,
+        source_score=8.0,
+        factors={},
+        predicted_value=8600.0,
+        churn_risk=0.1,
+        segment="Enterprise Hot Lead",
+    )
+    previous = enhanced_crm._lead_scores.get(LEAD_ID)
+    enhanced_crm._lead_scores[LEAD_ID] = score
+    try:
+        own = api_client.post(
+            f"/api/v1/leads/{LEAD_ID}/clv", headers=auth_headers(tenant_id=OWN_TENANT), json={}
+        )
+        assert own.status_code == 200
+
+        other = api_client.post(
+            f"/api/v1/leads/{LEAD_ID}/clv", headers=auth_headers(tenant_id=OTHER_TENANT), json={}
+        )
+        assert other.status_code == 404
+        assert "predicted_clv" not in other.text
+    finally:
+        if previous is None:
+            enhanced_crm._lead_scores.pop(LEAD_ID, None)
+        else:
+            enhanced_crm._lead_scores[LEAD_ID] = previous
 
 
 def test_lead_lists_are_tenant_scoped(api_client, session_factory):

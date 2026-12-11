@@ -84,7 +84,7 @@ def test_fresh_boot_writes_survive_a_restart(tmp_path):
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
     from sqlalchemy.pool import NullPool
 
-    from tests.conftest import event_payload
+    from Cortex.tests.conftest import event_payload
 
     db_path = tmp_path / "boot.db"
     dsn = f"sqlite+aiosqlite:///{db_path}"

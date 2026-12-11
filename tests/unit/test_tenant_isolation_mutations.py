@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from cortex_api.db_models import ApprovalQueueModel, VisitorModel
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 TENANT_OWN = "tenant_test"
 TENANT_OTHER = "tenant_other"

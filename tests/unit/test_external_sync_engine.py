@@ -98,6 +98,16 @@ def test_conflict_resolution_strategies(sync_engine: ExternalSyncEngine) -> None
     assert resolved_manual["_remote_version"]["tier"] == "pro"
 
 
+def test_last_write_wins_compares_timestamp_offsets_as_instants(sync_engine: ExternalSyncEngine) -> None:
+    # Local 12:30 at UTC+02:00 is 10:30Z, newer than remote 10:00Z.
+    local_data = {"tier": "pro", "updated_at": "2026-12-08T12:30:00+02:00"}
+    remote_data = {"tier": "free", "updated_at": "2026-12-08T10:00:00Z"}
+
+    resolved = sync_engine.resolve_conflict(local_data, remote_data)
+
+    assert resolved is local_data
+
+
 @pytest.mark.asyncio
 async def test_process_pending_jobs_success_and_quarantine(sync_engine: ExternalSyncEngine) -> None:
     # 1. Successful job

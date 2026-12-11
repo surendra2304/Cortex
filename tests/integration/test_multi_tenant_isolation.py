@@ -22,7 +22,7 @@ for p in [
 from cortex_api.main import app
 from cortex_core import Tenant
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 
 def test_multi_tenant_isolation_e2e(api_client):

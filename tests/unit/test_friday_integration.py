@@ -547,6 +547,22 @@ def test_friday_priority_leads_empty_db_returns_empty_list(monkeypatch):
         app.dependency_overrides.clear()
 
 
+def test_friday_priority_leads_database_failure_is_not_reported_as_empty(monkeypatch):
+    """A CRM outage must not look like a successful no-leads result to FRIDAY."""
+    monkeypatch.setenv("FRIDAY_ALLOWED_TENANTS", "tenant_test")
+    mock_db = AsyncMock()
+    mock_db.execute.side_effect = RuntimeError("database unavailable")
+
+    try:
+        client = _client_with_auth_and_db(mock_db)
+        res = client.get("/v1/friday/priority_leads")
+
+        assert res.status_code == 503
+        assert res.json()["detail"] == "Priority leads are temporarily unavailable."
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_friday_priority_leads_with_real_leads(monkeypatch):
     monkeypatch.setenv("FRIDAY_ALLOWED_TENANTS", "tenant_test")
     """Priority leads returns DB leads ordered by score desc with recommendations."""

@@ -1,5 +1,9 @@
-fastapi>=0.110.0
-uvicorn[standard]>=0.28.0
+# TASK-SEN-012 (2026-11-15): fleet-shared dependency floors/pins reconciled
+# with the versions SEN-002 probed live in the production venv, so a
+# manifest-driven rebuild cannot regress below the running set.
+# See docs/DEPENDENCY_LOCKS.md.
+fastapi>=0.161.1
+uvicorn[standard]>=0.54.0
 pydantic>=2.6.0
 pydantic-settings>=2.2.0
 # redis-py 8 changed the default wire protocol to RESP3 (HELLO 3). CORTEX's wire
@@ -10,7 +14,6 @@ pydantic-settings>=2.2.0
 # same redis-py generation that contract was verified against.
 redis>=5.0.0,<8.0.0
 sqlalchemy[asyncio]>=2.0.0
-aiosqlite>=0.20.0,<1.0.0
 oracledb>=2.5.0
 alembic>=1.13.0
 httpx>=0.27.0
@@ -18,8 +21,8 @@ sendgrid>=6.11.0
 twilio>=9.0.0
 hubspot-api-client>=12.0.0
 stripe>=7.0.0
-PyJWT>=2.10.1,<3
-aiohttp>=3.9.0
-python-dotenv>=1.0.0
+PyJWT>=2.15.1,<3
+aiohttp>=3.14.5
+python-dotenv>=1.2.4
 prometheus-client>=0.20.0
-jinja2>=3.1.0
+jinja2>=3.1.6

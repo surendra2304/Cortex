@@ -12,7 +12,7 @@ for p in [
 
 from cortex_api.main import app
 
-from tests.conftest import auth_headers, friday_headers
+from Cortex.tests.conftest import auth_headers, friday_headers
 
 
 def test_multi_tenant_security_isolation_e2e(monkeypatch, api_client):

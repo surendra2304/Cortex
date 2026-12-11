@@ -31,7 +31,7 @@ sys.path.insert(0, str(_REPO_ROOT / "packages/intelligence/src"))
 sys.path.insert(0, str(_REPO_ROOT / "packages/memory/src"))
 sys.path.insert(0, str(_REPO_ROOT))
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 # ── S5: tenant-bound key provisioning ────────────────────────────────────────
 

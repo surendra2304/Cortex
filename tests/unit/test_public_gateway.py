@@ -14,7 +14,7 @@ from cortex_api.db_models import LeadModel, VisitorModel
 from cortex_api.main import app
 from fastapi.testclient import TestClient
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 
 def test_tracing_header_propagation():
@@ -105,6 +105,59 @@ def test_public_gateway_leads():
     assert res_list.json()["total"] >= 1
 
     app.dependency_overrides.clear()
+
+
+def test_public_gateway_leads_requests_newest_first():
+    """The CRM lead inbox must request deterministic newest-first ordering."""
+    from cortex_api.public_gateway import list_leads
+
+    mock_db = AsyncMock()
+    mock_result = MagicMock()
+    newest = LeadModel(
+        id="lead_newest", tenant_id="tenant_default", score=50.0,
+        status="new", source="website", lead_metadata={},
+        created_at=datetime(2026, 12, 8, 12, tzinfo=UTC),
+    )
+    oldest = LeadModel(
+        id="lead_oldest", tenant_id="tenant_default", score=50.0,
+        status="new", source="website", lead_metadata={},
+        created_at=datetime(2026, 12, 7, 12, tzinfo=UTC),
+    )
+    mock_result.scalars.return_value.all.return_value = [newest, oldest]
+    mock_db.execute.return_value = mock_result
+
+    import asyncio
+
+    result = asyncio.run(list_leads(db=mock_db, auth={"tenant_id": "tenant_default"}))
+
+    query = mock_db.execute.await_args.args[0]
+    order_columns = query._order_by_clauses
+    assert len(order_columns) == 2
+    # SQLAlchemy's DESC nodes expose their underlying columns; this catches
+    # regressions even when the mock happens to return rows in desired order.
+    assert [column.element.name for column in order_columns] == ["created_at", "id"]
+    assert [lead["id"] for lead in result["leads"]] == ["lead_newest", "lead_oldest"]
+
+
+def test_public_gateway_leads_pagination_is_bounded_and_reported():
+    from cortex_api.public_gateway import list_leads
+
+    mock_db = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = []
+    mock_db.execute.return_value = mock_result
+
+    import asyncio
+
+    result = asyncio.run(
+        list_leads(db=mock_db, auth={"tenant_id": "tenant_default"}, limit=25, offset=50)
+    )
+
+    query = mock_db.execute.await_args.args[0]
+    assert query._limit_clause.value == 25
+    assert query._offset_clause.value == 50
+    assert result["limit"] == 25
+    assert result["offset"] == 50
 
 
 def test_public_gateway_agents():

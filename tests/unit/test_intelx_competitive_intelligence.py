@@ -26,7 +26,7 @@ from cortex_api.main import app
 from cortex_integrations import IntelXClient
 from cortex_intelligence import MarketSignalDetector
 
-from tests.conftest import friday_headers
+from Cortex.tests.conftest import friday_headers
 
 
 @pytest.mark.asyncio

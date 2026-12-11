@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from cortex_api.db_models import EventModel, SessionModel
 from sqlalchemy import select
 
-from tests.conftest import auth_headers, event_payload
+from Cortex.tests.conftest import auth_headers, event_payload
 
 TENANT_A = "tenant_test"
 TENANT_B = "tenant_other"

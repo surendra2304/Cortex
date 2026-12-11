@@ -4,7 +4,8 @@ import copy
 import logging
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+UTC = timezone.utc  # 3.11+ name: datetime.UTC is timezone.utc
 from enum import Enum
 from typing import Any
 
@@ -226,6 +227,11 @@ class GovernedOperationsEngine:
         self.rejections: dict[str, RejectedRecommendation] = {}
         self.executions: dict[str, ExecutionRecord] = {}
         self.measurements: dict[str, MeasurementRecord] = {}
+        # TASK-COR-003: the Observation is the decision's input record.
+        # Until now observe() returned it to the caller and the engine kept
+        # nothing — a Recommendation referenced its observation_id, but the
+        # inputs behind the decision were unrecoverable from the log.
+        self.observations: dict[str, Observation] = {}
 
     def observe(self, property_id: str, telemetry: dict[str, Any], max_staleness_seconds: float = 60.0) -> Observation:
         """
@@ -252,7 +258,7 @@ class GovernedOperationsEngine:
         if is_stale:
             logger.warning(f"Telemetry for property '{property_id}' is stale: {age:.1f}s > {max_staleness_seconds}s.")
 
-        return Observation(
+        observation = Observation(
             observation_id=f"obs_{uuid.uuid4().hex[:10]}",
             property_id=prop.property_id,
             telemetry=telemetry,
@@ -261,6 +267,10 @@ class GovernedOperationsEngine:
             is_stale=is_stale,
             source=telemetry.get("source", "web_telemetry"),
         )
+        # TASK-COR-003: retain the input record with the engine so every
+        # downstream decision record can be traced back to what was seen.
+        self.observations[observation.observation_id] = observation
+        return observation
 
     def recommend(
         self,
@@ -404,8 +414,19 @@ class GovernedOperationsEngine:
 
     def execute(self, approval_id: str, idempotency_key: str, tool_bus: Any, dry_run: bool = False) -> ExecutionRecord:
         """
-        Phase 4: Executes the approved action with idempotency and rollback snapshot.
-        If dry_run=True, simulates execution without applying side effects.
+        Phase 4: Applies the approved action to the in-memory property snapshot.
+
+        HONESTY (TASK-COR-008): this engine has no effector that reaches a real
+        property — the registry's ``state_snapshot`` dict is the whole of the
+        state it can change. Every record produced here is therefore a
+        SIMULATED_EXECUTION with zero external side effects, whether or not
+        ``dry_run`` is set; ``dry_run`` additionally skips the snapshot update.
+        ``tool_bus`` is accepted for interface compatibility and is NOT
+        invoked: no governed-action effectors are registered on it (the one
+        same-named tool, ``banner_injection`` in ``build_default_tool_bus``,
+        is a stub lambda returning a canned dict), so dispatching to it could
+        not make the execution real. A record may only claim REAL_EXECUTION
+        once a real effector performs the action.
         """
         if not idempotency_key:
             raise ValueError("Idempotency key is strictly required for outbound actions.")
@@ -427,6 +448,11 @@ class GovernedOperationsEngine:
                 "property_id": appr.property_id,
                 "simulated_params": appr.params,
                 "dry_run": True,
+                "side_effects_applied": 0,
+                "external_side_effects_applied": 0,
+                "state_snapshot_updated": False,
+                "tool_bus_invoked": False,
+                "execution_environment": "in_memory_property_snapshot",
                 "message": f"Simulated execution of {appr.action_type} completed with zero side effects.",
             }
             exec_rec = ExecutionRecord(
@@ -446,21 +472,35 @@ class GovernedOperationsEngine:
             self.executions[exec_rec.execution_id] = exec_rec
             return exec_rec
 
-        # Real Execution
-        # Mutate property state snapshot if applicable
+        # Simulated execution (TASK-COR-008): the only state this engine can
+        # change is the in-memory registry snapshot below. Nothing external is
+        # modified and the tool_bus is not invoked (see the docstring), so the
+        # record says exactly that instead of claiming a real execution.
+        snapshot_updated = False
         if appr.action_type == "banner_injection":
             prop.state_snapshot["active_banner"] = appr.params.get("variant", "promotional_banner")
+            snapshot_updated = True
         elif appr.action_type == "config_update":
             prop.state_snapshot.update(appr.params.get("config", {}))
+            snapshot_updated = True
         elif appr.action_type == "deployment_traffic_switch":
             prop.state_snapshot["traffic_split_pct"] = appr.params.get("traffic_split_pct", 100)
+            snapshot_updated = True
 
         exec_result = {
-            "status": "executed",
+            "status": "simulated",
             "action": appr.action_type,
             "property_id": appr.property_id,
             "applied_params": appr.params,
-            "side_effects_applied": 1,
+            "side_effects_applied": 0,
+            "external_side_effects_applied": 0,
+            "state_snapshot_updated": snapshot_updated,
+            "tool_bus_invoked": False,
+            "execution_environment": "in_memory_property_snapshot",
+            "message": (
+                f"Simulated execution of {appr.action_type}: applied to the in-memory "
+                "property snapshot only. No external system was modified."
+            ),
         }
 
         exec_rec = ExecutionRecord(
@@ -470,15 +510,18 @@ class GovernedOperationsEngine:
             action=appr.action_type,
             params=appr.params,
             idempotency_key=idempotency_key,
-            status="EXECUTED",
+            status="SIMULATED",
             dry_run=False,
-            classification="REAL_EXECUTION",
+            classification="SIMULATED_EXECUTION",
             snapshot_before=snapshot_before,
             result=exec_result,
             executed_at=datetime.now(UTC),
         )
         self.executions[exec_rec.execution_id] = exec_rec
-        logger.info(f"Executed action '{exec_rec.execution_id}' for property '{appr.property_id}'")
+        logger.info(
+            f"Simulated execution '{exec_rec.execution_id}' for property '{appr.property_id}' "
+            "(in-memory snapshot only; no external side effects)"
+        )
         return exec_rec
 
     def measure(self, execution_id: str, observed_telemetry: dict[str, Any] | None = None) -> MeasurementRecord:
@@ -519,6 +562,105 @@ class GovernedOperationsEngine:
         self.measurements[meas.measurement_id] = meas
         logger.info(f"Recorded measurement '{meas.measurement_id}' for execution '{execution_id}': lift={lift}")
         return meas
+
+    def decision_record(self, recommendation_id: str) -> dict[str, Any] | None:
+        """Assemble the complete provenance record for one decision (TASK-COR-003).
+
+        Returns the full chain for a recommendation — inputs considered (the
+        retained Observation), the option proposed and why, the decider
+        (approval or rejection, with reason and timestamp), and the outcome
+        (executions and their measurements) — or None when the
+        recommendation is unknown. Before TASK-COR-003 the pieces existed
+        but the inputs were discarded at observe() time, so no complete
+        record could ever be assembled.
+        """
+        rec = self.recommendations.get(recommendation_id)
+        if rec is None:
+            return None
+
+        obs = self.observations.get(rec.observation_id)
+        inputs = None
+        if obs is not None:
+            inputs = {
+                "observation_id": obs.observation_id,
+                "property_id": obs.property_id,
+                "telemetry": obs.telemetry,
+                "timestamp": obs.timestamp.isoformat(),
+                "source": obs.source,
+                "is_stale": obs.is_stale,
+                "staleness_seconds": obs.staleness_seconds,
+            }
+
+        approval = next(
+            (a for a in self.approvals.values() if a.recommendation_id == recommendation_id),
+            None,
+        )
+        rejection = self.rejections.get(recommendation_id)
+        decision = None
+        if approval is not None:
+            decision = {
+                "approved": True,
+                "decider": approval.approver_id,
+                "reason": approval.reason,
+                "decided_at": approval.approved_at.isoformat(),
+                "sentinel_verdict": approval.sentinel_verdict,
+                "approval_id": approval.approval_id,
+            }
+        elif rejection is not None:
+            decision = {
+                "approved": False,
+                "decider": rejection.approver_id,
+                "reason": rejection.reason,
+                "decided_at": rejection.rejected_at.isoformat(),
+                "sentinel_verdict": None,
+                "approval_id": None,
+            }
+
+        executions = []
+        if approval is not None:
+            for ex in self.executions.values():
+                if ex.approval_id != approval.approval_id:
+                    continue
+                measurements = [
+                    {
+                        "measurement_id": m.measurement_id,
+                        "expected_outcomes": m.expected_outcomes,
+                        "observed_outcomes": m.observed_outcomes,
+                        "lift_metrics": m.lift_metrics,
+                        "measured_at": m.measured_at.isoformat(),
+                    }
+                    for m in self.measurements.values()
+                    if m.execution_id == ex.execution_id
+                ]
+                executions.append({
+                    "execution_id": ex.execution_id,
+                    "action": ex.action,
+                    "status": ex.status,
+                    "classification": ex.classification,
+                    "dry_run": ex.dry_run,
+                    "result": ex.result,
+                    "executed_at": ex.executed_at.isoformat(),
+                    "measurements": measurements,
+                })
+
+        return {
+            "recommendation_id": rec.recommendation_id,
+            "inputs": inputs,
+            "option_considered": {
+                "proposed_action": rec.proposed_action,
+                "params": rec.params,
+                "rationale": rec.rationale,
+                "confidence": rec.confidence,
+                "expected_outcomes": rec.expected_outcomes,
+                "category": rec.category.value,
+                "impact_level": rec.impact_level.value,
+                "requires_approval": rec.requires_approval,
+                "created_at": rec.created_at.isoformat(),
+                "status": rec.status,
+            },
+            "decision": decision,
+            "outcome": {"executions": executions},
+        }
 
 
 # Global default engine instance

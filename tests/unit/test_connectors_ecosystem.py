@@ -24,7 +24,7 @@ for p in [
 from cortex_api.main import app
 from cortex_integrations import CalendarToolExecutor, create_calendar_tool
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 
 def test_calendar_tool_creation():

@@ -8,7 +8,7 @@ from cortex_api.db_models import EventModel, ProfileModel, SessionModel, Visitor
 from cortex_identity import IdentityResolver
 from sqlalchemy import select
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 TENANT_A = "tenant_test"
 TENANT_B = "tenant_other"

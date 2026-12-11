@@ -15,11 +15,13 @@ import logging
 import os
 import sys
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+UTC = timezone.utc  # 3.11+ name: datetime.UTC is timezone.utc
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -34,6 +36,14 @@ logging.basicConfig(
     format="[%(asctime)s] [%(levelname)s] [cortex]: %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+
+# TASK-COR-012: httpx logs full request URLs at INFO, and the escalation
+# webhook URL (Telegram sendMessage) embeds the bot token — the 2026-11-17
+# breach drill found the token in this process's journal even though
+# persisted delivery records were redacted (PR #820). Redact bot tokens
+# from the httpx/httpcore loggers before anything else can emit through
+# them. The install call sits right after the workspace-path bootstrap
+# below (cortex_core is not importable before it in a source checkout).
 
 # ── Workspace paths (repo-root relative, never CWD relative) ─────────────────
 
@@ -61,8 +71,17 @@ if _REPO_ROOT is not None:
     except ImportError:  # pragma: no cover - wheel layout without cortex_upgrade
         pass
 
+# TASK-COR-012: install the secret-URL log redaction now that the path
+# bootstrap has made cortex_core importable (see the note at basicConfig).
+try:
+    from cortex_core.resilience import install_secret_url_log_redaction
+
+    install_secret_url_log_redaction()
+except ImportError:  # pragma: no cover - layout without cortex_core
+    pass
+
 from cortex_api.api_keys import provision_api_key  # noqa: E402
-from cortex_api.auth import Role, require_role, verify_friday_token  # noqa: E402
+from cortex_api.auth import Role, require_role, verify_friday_token, verify_jwt_token  # noqa: E402
 from cortex_api.config import (  # noqa: E402 - deliberate late import (avoids an import cycle)
     AsyncSessionLocal,
     close_resources,
@@ -73,6 +92,7 @@ from cortex_api.config import (  # noqa: E402 - deliberate late import (avoids a
 from cortex_api.db_models import ApiKeyModel  # noqa: E402
 from cortex_api.events_router import router as events_router  # noqa: E402
 from cortex_api.friday_router import FridayTaskEnvelope, process_task_envelope  # noqa: E402
+from cortex_api.cognitive_planner import build_decomposition, build_plan  # noqa: E402  (TASK-COR-005)
 from cortex_api.friday_router import router as friday_router  # noqa: E402
 from cortex_api.landing_page import FALLBACK_WEBSITE_HTML  # noqa: E402
 from cortex_api.production_router import router as production_router  # noqa: E402
@@ -85,6 +105,7 @@ from cortex_api.understand_router import router as understand_router  # noqa: E4
 from cortex_api.advanced_operations_router import router as advanced_operations_router  # noqa: E402
 from cortex_api.marketing_platform_integrator import router as marketing_platform_router  # noqa: E402
 from cortex_api.predictive_demand_forecaster import router as demand_forecaster_router  # noqa: E402
+from cortex_api.agent_budgets import router as agent_budgets_router  # noqa: E402
 from cortex_api.multi_channel_attribution import router as attribution_router  # noqa: E402
 from cortex_api.ab_experiment_framework import router as ab_experiment_router  # noqa: E402
 from cortex_api.competitive_intelligence import router as competitive_intel_router
@@ -217,6 +238,34 @@ app.add_middleware(
 )
 
 
+_cortex_bearer = HTTPBearer(auto_error=False)
+
+
+async def require_cortex_route_access(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_cortex_bearer),
+    x_friday_api_key: str | None = Header(None, alias="X-Friday-Api-Key"),
+) -> dict[str, Any]:
+    """Require viewer reads / operator writes; preserve FRIDAY service auth.
+
+    Human callers authenticate with JWT Bearer credentials. Internal FRIDAY
+    callers may use X-Friday-Api-Key and receive the FRIDAY_SYSTEM role.
+    Existing endpoint-specific RBAC dependencies remain in force and can
+    impose stricter roles.
+    """
+    if x_friday_api_key:
+        auth = await verify_friday_token(x_friday_api_key)
+    else:
+        auth = await verify_jwt_token(credentials)
+
+    required_role = (
+        Role.CORTEX_VIEWER
+        if request.method.upper() in {"GET", "HEAD", "OPTIONS"}
+        else Role.CORTEX_OPERATOR
+    )
+    return await require_role(required_role)(auth)
+
+
 # ── Standardized Error Handlers ──────────────────────────────────────────────
 @app.exception_handler(HTTPException)
 async def custom_http_exception_handler(request: Request, exc: HTTPException):
@@ -257,20 +306,21 @@ app.include_router(advanced_operations_router)
 app.include_router(enhanced_crm_router)
 app.include_router(advanced_analytics_router)
 # These routers declare absolute /api/v1/cortex/... paths; mount at root.
-app.include_router(marketing_platform_router)
-app.include_router(demand_forecaster_router)
-app.include_router(attribution_router)
-app.include_router(ab_experiment_router)
-app.include_router(competitive_intel_router)
-app.include_router(conflict_resolver_router)
-app.include_router(decision_rec_router)
-app.include_router(risk_framework_router)
-app.include_router(recommendation_engine_router)
-app.include_router(ab_test_framework_router)
-app.include_router(predictive_analytics_router)
-app.include_router(marketing_automation_router)
-app.include_router(content_creator_router)
-app.include_router(customer_journey_optimizer_router)
+app.include_router(marketing_platform_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(demand_forecaster_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(agent_budgets_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(attribution_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(ab_experiment_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(competitive_intel_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(conflict_resolver_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(decision_rec_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(risk_framework_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(recommendation_engine_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(ab_test_framework_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(predictive_analytics_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(marketing_automation_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(content_creator_router, dependencies=[Depends(require_cortex_route_access)])
+app.include_router(customer_journey_optimizer_router, dependencies=[Depends(require_cortex_route_access)])
 app.include_router(public_gateway_router)
 app.include_router(events_router)
 app.include_router(understand_router)
@@ -280,39 +330,39 @@ app.include_router(streaming_router)
 
 # --- Customer Segmentation Engine Integration ---
 from cortex_api.customer_segmentation_engine import router as segmentation_router
-app.include_router(segmentation_router, prefix="/api/v1")
+app.include_router(segmentation_router, prefix="/api/v1", dependencies=[Depends(require_cortex_route_access)])
 
 # --- Marketing Campaign Optimizer Integration ---
 from cortex_api.marketing_campaign_optimizer import router as campaign_optimizer_router
-app.include_router(campaign_optimizer_router, prefix="/api/v1")
+app.include_router(campaign_optimizer_router, prefix="/api/v1", dependencies=[Depends(require_cortex_route_access)])
 
 # --- Recommendation Personalizer Integration ---
 from cortex_api.recommendation_personalizer import router as recommendation_personalizer_router
-app.include_router(recommendation_personalizer_router, prefix="/api/v1")
+app.include_router(recommendation_personalizer_router, prefix="/api/v1", dependencies=[Depends(require_cortex_route_access)])
 
 # --- Decision Impact Analyzer Integration ---
 from cortex_api.decision_impact_analyzer import router as decision_impact_router
-app.include_router(decision_impact_router, prefix="/api/v1")
+app.include_router(decision_impact_router, prefix="/api/v1", dependencies=[Depends(require_cortex_route_access)])
 
 # --- Strategic Foresight Engine Integration ---
 from cortex_api.strategic_foresight_engine import router as strategic_foresight_router
-app.include_router(strategic_foresight_router, prefix="/api/v1")
+app.include_router(strategic_foresight_router, prefix="/api/v1", dependencies=[Depends(require_cortex_route_access)])
 
 # --- Strategic Partner Network Analyzer Integration ---
 from cortex_api.strategic_partner_network_analyzer import router as partner_network_router
-app.include_router(partner_network_router, prefix="/api/v1")
+app.include_router(partner_network_router, prefix="/api/v1", dependencies=[Depends(require_cortex_route_access)])
 
 # --- Decision Tree Visualizer Integration ---
 from cortex_api.decision_tree_visualizer import router as decision_tree_router
-app.include_router(decision_tree_router, prefix="/api/v1")
+app.include_router(decision_tree_router, prefix="/api/v1", dependencies=[Depends(require_cortex_route_access)])
 
 # --- Decision Fatigue Detector Integration ---
 from cortex_api.decision_fatigue_detector import router as decision_fatigue_router
-app.include_router(decision_fatigue_router, prefix="/api/v1")
+app.include_router(decision_fatigue_router, prefix="/api/v1", dependencies=[Depends(require_cortex_route_access)])
 
 # --- Agentic Inbox Engine Integration ---
 from cortex_api.real_inbox_routes import router as real_inbox_router
-app.include_router(real_inbox_router, prefix="/api/v1/cortex")
+app.include_router(real_inbox_router, prefix="/api/v1/cortex", dependencies=[Depends(require_cortex_route_access)])
 
 
 # ── Pydantic Schemas for Cognitive Reasoning ─────────────────────────────────
@@ -410,32 +460,16 @@ async def plan_task(body: CognitivePlanRequest, auth: dict = Depends(verify_frid
     priority = payload.get("priority", "NORMAL")
     plan_id = payload.get("plan_id") or f"plan_{uuid.uuid4().hex[:12]}"
 
-    steps = [
-        {
-            "step_id": 1,
-            "action": "analyze_context_and_constraints",
-            "capability": "reasoning",
-            "description": f"Evaluate operational state for goal: '{goal}'",
-            "estimated_duration_sec": 2,
-            "dependencies": [],
-        },
-        {
-            "step_id": 2,
-            "action": "synthesize_execution_graph",
-            "capability": "planning",
-            "description": "Construct dependency-ordered subtask tree with rollback guards",
-            "estimated_duration_sec": 3,
-            "dependencies": [1],
-        },
-        {
-            "step_id": 3,
-            "action": "dispatch_mesh_actions",
-            "capability": "execution",
-            "description": "Execute discrete actions across FRIDAY mesh agents with telemetry verification",
-            "estimated_duration_sec": 5,
-            "dependencies": [2],
-        },
-    ]
+    # TASK-COR-005: goal-aware deterministic planner (see
+    # cortex_api/cognitive_planner.py and
+    # docs/PLAN_QUALITY_REVIEW_COR005.md). The previous implementation
+    # returned the same fixed 3-step template for every goal.
+    plan = build_plan(
+        goal,
+        context=payload.get("context") or {},
+        constraints=constraints,
+        priority=priority,
+    )
 
     return {
         "plan_id": plan_id,
@@ -443,9 +477,17 @@ async def plan_task(body: CognitivePlanRequest, auth: dict = Depends(verify_frid
         "status": "planned",
         "priority": priority,
         "constraints": constraints,
-        "steps": steps,
-        "estimated_duration_sec": sum(s["estimated_duration_sec"] for s in steps),
-        "required_capabilities": ["reasoning", "planning", "execution"],
+        "steps": plan["steps"],
+        "estimated_duration_sec": plan["estimated_duration_sec"],
+        "required_capabilities": plan["required_capabilities"],
+        "operation": plan["operation"],
+        "operation_source": plan["operation_source"],
+        "impact_category": plan["impact_category"],
+        "is_high_impact": plan["is_high_impact"],
+        "plannable": plan["plannable"],
+        "unplannable_reason": plan["unplannable_reason"],
+        "planner": plan["planner"],
+        "estimate_basis": plan["estimate_basis"],
         "observed_at": datetime.now(UTC).isoformat(),
     }
 
@@ -461,36 +503,27 @@ async def decompose_task(body: TaskDecompositionRequest, auth: dict = Depends(ve
     max_subtasks = int(payload.get("max_subtasks", 5))
     decomp_id = f"decomp_{uuid.uuid4().hex[:12]}"
 
-    subtasks = [
-        {
-            "id": "subtask_1",
-            "description": f"Signal ingestion and verification for '{goal}'",
-            "required_capability": "analytics",
-            "dependencies": [],
-            "status": "pending",
-        },
-        {
-            "id": "subtask_2",
-            "description": "Policy and safety boundary verification",
-            "required_capability": "policy_engine",
-            "dependencies": ["subtask_1"],
-            "status": "pending",
-        },
-        {
-            "id": "subtask_3",
-            "description": "Logic execution and state update",
-            "required_capability": "execution",
-            "dependencies": ["subtask_2"],
-            "status": "pending",
-        },
-    ]
+    # TASK-COR-005: subtasks are derived from the same goal-aware plan
+    # phases as /plan (see cortex_api/cognitive_planner.py). The
+    # previous implementation returned the same fixed 3 subtasks for
+    # every goal and silently truncated the chain at small caps.
+    decomp = build_decomposition(
+        goal,
+        context=payload.get("context") or {},
+        max_subtasks=max_subtasks,
+    )
 
     return {
         "decomposition_id": decomp_id,
         "goal": goal,
         "status": "decomposed",
-        "subtasks": subtasks[:max_subtasks],
-        "total_subtasks": min(len(subtasks), max_subtasks),
+        "subtasks": decomp["subtasks"],
+        "total_subtasks": decomp["total_subtasks"],
+        "phases_total": decomp["phases_total"],
+        "cap_applied": decomp["cap_applied"],
+        "operation": decomp["operation"],
+        "plannable": decomp["plannable"],
+        "planner": decomp["planner"],
         "observed_at": datetime.now(UTC).isoformat(),
     }
 

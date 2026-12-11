@@ -16,7 +16,8 @@ import hashlib
 import json
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+UTC = timezone.utc  # 3.11+ name: datetime.UTC is timezone.utc
 from enum import Enum
 from typing import Any
 from pydantic import BaseModel, Field
@@ -257,7 +258,18 @@ class ExternalSyncEngine:
         # LAST_WRITE_WINS
         local_ts = local_entity.get("updated_at", "")
         remote_ts = remote_entity.get("updated_at", "")
-        if str(remote_ts) >= str(local_ts):
+        try:
+            local_time = datetime.fromisoformat(str(local_ts).replace("Z", "+00:00"))
+            remote_time = datetime.fromisoformat(str(remote_ts).replace("Z", "+00:00"))
+            if local_time.tzinfo is None:
+                local_time = local_time.replace(tzinfo=UTC)
+            if remote_time.tzinfo is None:
+                remote_time = remote_time.replace(tzinfo=UTC)
+            remote_is_newer_or_equal = remote_time >= local_time
+        except (TypeError, ValueError):
+            # Preserve the historical fallback for provider-specific or malformed timestamps.
+            remote_is_newer_or_equal = str(remote_ts) >= str(local_ts)
+        if remote_is_newer_or_equal:
             return remote_entity
         return local_entity
 

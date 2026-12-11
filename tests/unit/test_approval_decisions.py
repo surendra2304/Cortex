@@ -23,7 +23,7 @@ from cortex_core.web_property import WebProperty
 from cortex_tool_runtime import SideEffectLevel
 from fastapi.testclient import TestClient
 
-from tests.conftest import friday_headers
+from Cortex.tests.conftest import friday_headers
 
 
 def _engine_with_recommendation(requires_approval: bool = True) -> tuple[GovernedOperationsEngine, str]:

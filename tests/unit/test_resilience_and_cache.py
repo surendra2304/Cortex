@@ -151,7 +151,7 @@ def test_standardized_probes(api_client, monkeypatch):
 
 
 def test_standardized_error_envelope(api_client, monkeypatch):
-    from tests.conftest import friday_headers
+    from Cortex.tests.conftest import friday_headers
 
     headers = friday_headers(monkeypatch)
 

@@ -112,7 +112,7 @@ def test_approval_flow_executes_on_approval(api_client, session_factory):
 
     from cortex_api.db_models import ApprovalQueueModel
 
-    from tests.conftest import auth_headers
+    from Cortex.tests.conftest import auth_headers
 
     approval_id = "appr_rbac_test_1"
 

@@ -17,7 +17,7 @@ import pytest
 from cortex_api.api_keys import generate_api_key, hash_api_key
 from cortex_api.db_models import ApiKeyModel
 
-from tests.conftest import auth_headers
+from Cortex.tests.conftest import auth_headers
 
 
 async def _provision_key(session_factory, tenant_id: str = "tenant_hook", site_id: str = "site_hook") -> str:

@@ -25,7 +25,7 @@ from cortex_analytics import SecurityBaselineTracker
 from cortex_api.main import app
 from cortex_integrations import DeploymentSecurityGate, GateVerdict
 
-from tests.conftest import auth_headers, friday_headers
+from Cortex.tests.conftest import auth_headers, friday_headers
 
 
 @pytest.mark.asyncio

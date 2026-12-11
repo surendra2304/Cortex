@@ -6,7 +6,7 @@ from enum import Enum
 from typing import Any
 
 import httpx
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 from jwt.exceptions import PyJWTError as JWTError
@@ -231,7 +231,10 @@ def require_role(required_role: Role):
     return role_checker
 
 
-async def verify_friday_token(x_friday_api_key: str | None = Header(None, alias="X-Friday-Api-Key")) -> dict[str, Any]:
+async def verify_friday_token(
+    x_friday_api_key: str | None = Header(None, alias="X-Friday-Api-Key"),
+    request: Request = None,
+) -> dict[str, Any]:
     """
     Validates that the request originates from the FRIDAY general OS by checking
     the X-Friday-Api-Key header against the FRIDAY_API_KEY env var.
@@ -243,6 +246,13 @@ async def verify_friday_token(x_friday_api_key: str | None = Header(None, alias=
     """
     configured_key = FRIDAY_API_KEY or os.getenv("FRIDAY_API_KEY", "") or os.getenv("FRIDAY_UNIVERSE_API_KEY", "")
 
+    # TASK-COR-009-R1: name the caller endpoint-side on every auth-layer
+    # rejection (missing key included), so each one leaves exactly one
+    # correlated auth record in Cortex's own log — not only a bare access
+    # line. The supplied key value is never logged.
+    client_host = request.client.host if request is not None and request.client else "unknown"
+    request_path = request.url.path if request is not None else "unknown"
+
     is_prod = APP_ENV == "production" or os.getenv("RENDER", "").lower() in {"1", "true", "yes"}
 
     if is_prod:
@@ -252,6 +262,11 @@ async def verify_friday_token(x_friday_api_key: str | None = Header(None, alias=
                 detail="FRIDAY service key is not configured securely for production.",
             )
         if not x_friday_api_key:
+            logger.warning(
+                "FRIDAY authentication attempt with missing API key rejected (client=%s path=%s).",
+                client_host,
+                request_path,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing X-Friday-Api-Key header. FRIDAY service token is required.",
@@ -268,6 +283,11 @@ async def verify_friday_token(x_friday_api_key: str | None = Header(None, alias=
             "system": "FRIDAY",
         }
     elif not x_friday_api_key:
+        logger.warning(
+            "FRIDAY authentication attempt with missing API key rejected (client=%s path=%s).",
+            client_host,
+            request_path,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing X-Friday-Api-Key header. FRIDAY service token is required.",
@@ -277,7 +297,13 @@ async def verify_friday_token(x_friday_api_key: str | None = Header(None, alias=
     provided = x_friday_api_key.encode("utf-8")
     valid_keys = [k for k in (configured_key, os.getenv("FRIDAY_API_KEY"), os.getenv("FRIDAY_UNIVERSE_API_KEY")) if k]
     if not any(hmac.compare_digest(provided, vk.encode("utf-8")) for vk in valid_keys):
-        logger.warning("FRIDAY authentication attempt with invalid API key rejected.")
+        # TASK-COR-009: name the caller endpoint-side so an auth-layer 403 is
+        # attributable from the log alone (client + path), not just "rejected".
+        logger.warning(
+            "FRIDAY authentication attempt with invalid API key rejected (client=%s path=%s).",
+            client_host,
+            request_path,
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid FRIDAY service token.",
